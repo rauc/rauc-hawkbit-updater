@@ -39,6 +39,7 @@ Setup target (device) configuration file:
   #ssl                          = true
   #ssl_verify                   = true
   #ssl_engine                   = pkcs11
+  #engine_for_cert              = true
   #connect_timeout              = 20
   #timeout                      = 60
   #retry_wait                   = 300

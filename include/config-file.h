@@ -18,6 +18,7 @@ typedef struct Config_ {
         gchar* ssl_key;                   /**< SSL/TLS authentication private key */
         gchar* ssl_cert;                  /**< SSL/TLS client certificate */
         gchar* ssl_engine;                /**< SSL engine to use with ssl_key */
+        gboolean engine_for_cert;         /**< whether to use the ssl_engine for the certificate */
         gboolean post_update_reboot;      /**< reboot system after successful update */
         gboolean resume_downloads;        /**< resume downloads or not */
         gboolean stream_bundle;           /**< streaming installation or not */
