@@ -20,6 +20,7 @@ static const gboolean DEFAULT_SSL_VERIFY  = TRUE;
 static const gboolean DEFAULT_REBOOT      = FALSE;
 static const gchar* DEFAULT_LOG_LEVEL     = "message";
 static const gboolean DEFAULT_SEND_DOWNLOAD_AUTHENTICATION = TRUE;
+static const gboolean DEFAULT_ENGINE_FOR_CERT = FALSE;
 
 /**
  * @brief Get string value from key_file for key in group, optional default_value can be specified
@@ -323,6 +324,9 @@ Config* load_config_file(const gchar *config_file, GError **error)
                         g_set_error(error, G_KEY_FILE_ERROR, G_KEY_FILE_ERROR_INVALID_VALUE,
                                     "SSL engine set without 'ssl_key' or 'ssl_cert'");
                         return NULL;
+                }
+                if (config->ssl_engine){
+                        get_key_bool(ini_file, "client", "engine_for_cert", &config->engine_for_cert, DEFAULT_ENGINE_FOR_CERT, error);
                 }
         }
         key_auth_token_exists = get_key_string(ini_file, "client", "auth_token",

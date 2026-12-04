@@ -281,6 +281,10 @@ static gboolean set_auth_curl_ssl(CURL *curl, GError **error)
                             CURLE_FAILED_INIT, "Failed to set ssl engine");
                 return FALSE;
         }
+        if(hawkbit_config->engine_for_cert){
+                curl_easy_setopt(curl, CURLOPT_SSLCERTTYPE, "ENG");
+                g_debug("Using SSL engine %s for certificate", hawkbit_config->ssl_engine);
+        }
         curl_easy_setopt(curl, CURLOPT_SSLKEYTYPE, "ENG");
         if (curl_easy_setopt(curl, CURLOPT_SSLENGINE_DEFAULT, 1L) != CURLE_OK) {
                 g_set_error(error, RHU_HAWKBIT_CLIENT_CURL_ERROR,
