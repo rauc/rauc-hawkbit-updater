@@ -44,6 +44,13 @@ gboolean run_once = FALSE;
 static const gint MAX_RETRIES_ON_API_ERROR = 10;
 
 /**
+ * @brief Seconds without download progress after which a resume streak that
+ * contains a CURLE_SSL_CONNECT_ERROR or CURLE_GOT_NOTHING gives up
+ */
+#define RESUME_NO_PROGRESS_LIMIT 600
+G_STATIC_ASSERT(RESUME_NO_PROGRESS_LIMIT == 600);
+
+/**
  * @brief String representation of HTTP methods.
  */
 static const char *HTTPMethod_STRING[] = {
@@ -62,6 +69,8 @@ static const gint resumable_codes[] = {
         CURLE_RECV_ERROR,
         CURLE_HTTP2,
         CURLE_HTTP2_STREAM,
+        CURLE_SSL_CONNECT_ERROR,
+        CURLE_GOT_NOTHING,
         0
 };
 
@@ -942,6 +951,10 @@ static gpointer download_thread(gpointer data)
         g_autofree gchar *msg = NULL, *sha1sum = NULL;
         g_autoptr(Artifact) artifact = data;
         curl_off_t speed;
+        goffset max_size = -1;
+        gint64 bound_from = 0;
+        gboolean bounded = FALSE;
+        const gchar *streak_text = NULL;
 
         g_return_val_if_fail(data, NULL);
 
@@ -960,6 +973,8 @@ static gpointer download_thread(gpointer data)
                 gboolean resumable = FALSE;
                 GStatBuf bundle_stat;
                 curl_off_t resume_from = 0;
+                const gchar *text;
+                gint64 now;
 
                 g_clear_pointer(&sha1sum, g_free);
 
@@ -980,10 +995,40 @@ static gpointer download_thread(gpointer data)
                 }
                 g_debug("%s, resuming download..", curl_easy_strerror(error->code));
 
+                // a streak is a run of failed attempts without progress
+                now = g_get_monotonic_time();
+                if (g_stat(hawkbit_config->bundle_download_location, &bundle_stat) == 0 &&
+                    bundle_stat.st_size > MAX(max_size, resume_from)) {
+                        max_size = bundle_stat.st_size;
+                        bounded = FALSE;
+                        streak_text = NULL;
+                }
+                // a handshake that keeps failing may be permanent: bound such streaks
+                if (!bounded &&
+                    (g_error_matches(error, RHU_HAWKBIT_CLIENT_CURL_ERROR, CURLE_SSL_CONNECT_ERROR) ||
+                     g_error_matches(error, RHU_HAWKBIT_CLIENT_CURL_ERROR, CURLE_GOT_NOTHING))) {
+                        bounded = TRUE;
+                        bound_from = now;
+                }
+                text = curl_easy_strerror(error->code);
+
                 g_mutex_lock(&active_action->mutex);
                 if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
                         goto cancel;
                 g_mutex_unlock(&active_action->mutex);
+
+                if (bounded && now - bound_from >= RESUME_NO_PROGRESS_LIMIT * G_TIME_SPAN_SECOND) {
+                        g_message("Download not resumed: %s; no progress for %" G_GINT64_FORMAT " s",
+                                  text, (now - bound_from) / G_TIME_SPAN_SECOND);
+                        g_prefix_error(&error, "Download failed: ");
+                        goto report_err;
+                }
+                if (g_strcmp0(text, streak_text)) {
+                        // the 600 matches RESUME_NO_PROGRESS_LIMIT
+                        g_message("Download interrupted: %s; resuming%s", text,
+                                  bounded ? " (gives up after 600 s without progress)" : "");
+                        streak_text = text;
+                }
 
                 g_clear_error(&error);
 
