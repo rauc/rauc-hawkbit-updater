@@ -1329,7 +1329,7 @@ error:
  */
 static gboolean process_cancel(JsonNode *req_root, GError **error)
 {
-        gboolean res = TRUE;
+        gboolean res = TRUE, other_action;
         g_autofree gchar *cancel_url = NULL, *feedback_url = NULL, *stop_id = NULL, *msg = NULL;
         g_autoptr(JsonParser) json_response_parser = NULL;
         JsonNode *resp_root = NULL;
@@ -1371,11 +1371,13 @@ static gboolean process_cancel(JsonNode *req_root, GError **error)
                 while (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
                         g_cond_wait(&active_action->cond, &active_action->mutex);
         }
-        if (g_strcmp0(stop_id, active_action->id))
+        // canceling another action must not affect a running download or installation
+        other_action = g_strcmp0(stop_id, active_action->id) != 0;
+        if (other_action && active_action->state < ACTION_STATE_PROCESSING)
                 active_action->state = ACTION_STATE_NONE;
 
         // send feedback
-        switch (active_action->state) {
+        switch (other_action ? ACTION_STATE_NONE : active_action->state) {
         case ACTION_STATE_NONE:
                 // action unknown, acknowledge cancelation nonetheless
                 g_debug("Received cancelation for unprocessed action %s, acknowledging.",
