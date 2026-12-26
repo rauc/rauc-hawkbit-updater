@@ -72,6 +72,41 @@ def test_cancel_during_download(hawkbit, adjust_config, bundle_assigned, rate_li
     assert cancel_status[0]['type'] == 'canceled'
     assert 'Action canceled.' in cancel_status[0]['messages']
 
+def test_cancel_download_only(hawkbit, adjust_config, assign_bundle, rate_limited_port):
+    """
+    Assign distribution containing bundle to target as "downloadonly" deployment. Run
+    rauc-hawkbit-updater configured to communicate via rate-limited proxy with hawkBit. Cancel the
+    assignment once the download started and make sure the cancelation is acknowledged.
+    """
+    # download of 512 KB bundle @ 70 KB/s takes ~7.3 s, see test_cancel_during_download()
+    port = rate_limited_port('70k')
+
+    config = adjust_config({'client': {'hawkbit_server': f'{hawkbit.host}:{port}'}})
+    assign_bundle(params={'type': 'downloadonly'})
+
+    proc = run_pexpect(f'rauc-hawkbit-updater -c "{config}"')
+    proc.expect('Start downloading: ')
+    proc.expect(TIMEOUT, timeout=1)
+
+    hawkbit.cancel_action()
+
+    # do not wait longer than 5 s (poll interval) + 3 s (processing margin)
+    proc.expect(f'Received cancelation for action {hawkbit.id["action"]}', timeout=8)
+    # do not wait longer than the rest of the download takes + margin
+    proc.expect('Action canceled.', timeout=15)
+    # wait for feedback to arrive at hawkbit server
+    proc.expect(TIMEOUT, timeout=2)
+    proc.terminate(force=True)
+    proc.expect(EOF)
+
+    cancel = hawkbit.get_action()
+    assert cancel['type'] == 'cancel'
+    assert cancel['status'] == 'canceled'
+
+    cancel_status = hawkbit.get_action_status()
+    assert cancel_status[0]['type'] == 'canceled'
+    assert 'Action canceled.' in cancel_status[0]['messages']
+
 @pytest.mark.parametrize('mode', ('download', 'streaming'))
 def test_cancel_during_install(hawkbit, adjust_config, bundle_assigned, rauc_dbus_install_success,
                                mode):

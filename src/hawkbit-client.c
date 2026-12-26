@@ -1010,6 +1010,10 @@ static gpointer download_thread(gpointer data)
         }
 
         g_mutex_lock(&active_action->mutex);
+        // cancelation might have been requested during download or checksum calculation
+        if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
+                goto cancel;
+
         // skip installation if hawkBit asked us to do so
         if (!artifact->do_install &&
             (!artifact->maintenance_window || g_strcmp0(artifact->maintenance_window, "available") == 0)) {
