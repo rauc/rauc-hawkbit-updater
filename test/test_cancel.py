@@ -155,6 +155,47 @@ def test_cancel_other_action_during_download(hawkbit, adjust_config, bundle_assi
 
     assert hawkbit.get_action(third_action)['status'] == 'finished'
 
+@pytest.mark.parametrize('resume', ('false', 'true'))
+def test_cancel_aborts_download(hawkbit, adjust_config, bundle_assigned, rate_limited_port,
+                                tmp_path, resume):
+    """
+    Assign distribution containing bundle to target. Run rauc-hawkbit-updater configured to
+    communicate via rate-limited proxy with hawkBit. Cancel the assignment once the download
+    started and make sure the running transfer is aborted instead of being completed, and that the
+    abort is neither handled as a download error nor resumed.
+    """
+    # download of 512 KB bundle @ 5 KB/s takes ~102 s
+    port = rate_limited_port('5k')
+
+    config = adjust_config({
+        'client': {
+            'hawkbit_server': f'{hawkbit.host}:{port}',
+            'resume_downloads': resume,
+        }
+    })
+
+    proc = run_pexpect(f'rauc-hawkbit-updater -c "{config}"')
+    proc.expect('Start downloading: ')
+    proc.expect(TIMEOUT, timeout=1)
+
+    hawkbit.cancel_action()
+
+    # do not wait longer than 5 s (poll interval) + 3 s (processing margin)
+    proc.expect(f'Received cancelation for action {hawkbit.id["action"]}', timeout=8)
+    # far less than the rest of the download takes
+    proc.expect('Action canceled.', timeout=5)
+    assert b'Download failed' not in proc.before
+    assert b'resuming download' not in proc.before
+    # wait for feedback to arrive at hawkbit server
+    proc.expect(TIMEOUT, timeout=2)
+    assert not (tmp_path / 'bundle.raucb').exists()
+    proc.terminate(force=True)
+    proc.expect(EOF)
+
+    cancel = hawkbit.get_action()
+    assert cancel['type'] == 'cancel'
+    assert cancel['status'] == 'canceled'
+
 @pytest.mark.parametrize('mode', ('download', 'streaming'))
 def test_cancel_during_install(hawkbit, adjust_config, bundle_assigned, rauc_dbus_install_success,
                                mode):

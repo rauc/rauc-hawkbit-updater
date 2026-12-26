@@ -350,6 +350,27 @@ static void set_default_curl_opts(CURL *curl)
 }
 
 /**
+ * @brief Curl progress callback aborting the download if a cancelation of the active action was
+ *        requested.
+ *
+ * @see   https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html
+ */
+static int download_progress_cb(void *data, curl_off_t dltotal, curl_off_t dlnow,
+                                curl_off_t ultotal, curl_off_t ulnow)
+{
+        gboolean cancel;
+
+        // do not stall the transfer while the main loop holds the mutex, check again on next call
+        if (!g_mutex_trylock(&active_action->mutex))
+                return 0;
+
+        cancel = active_action->state == ACTION_STATE_CANCEL_REQUESTED;
+        g_mutex_unlock(&active_action->mutex);
+
+        return cancel ? 1 : 0;
+}
+
+/**
  * @brief Download download_url to file.
  *
  * @param[in]  download_url URL to download from
@@ -398,6 +419,10 @@ static gboolean get_binary(const gchar *download_url, const gchar *file, curl_of
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
         curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
+
+        // allow aborting a running transfer on cancelation
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, download_progress_cb);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
         // abort if slower than configured download rate during configured time span
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, hawkbit_config->low_speed_time);
@@ -971,6 +996,12 @@ static gpointer download_thread(gpointer data)
                                resume_from, &sha1sum, &speed, &error))
                         break;
 
+                // a requested cancelation is not a download error
+                g_mutex_lock(&active_action->mutex);
+                if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
+                        goto cancel;
+                g_mutex_unlock(&active_action->mutex);
+
                 for (const gint *code = &resumable_codes[0]; *code; code++)
                         resumable |= g_error_matches(error, RHU_HAWKBIT_CLIENT_CURL_ERROR, *code);
 
@@ -979,11 +1010,6 @@ static gpointer download_thread(gpointer data)
                         goto report_err;
                 }
                 g_debug("%s, resuming download..", curl_easy_strerror(error->code));
-
-                g_mutex_lock(&active_action->mutex);
-                if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
-                        goto cancel;
-                g_mutex_unlock(&active_action->mutex);
 
                 g_clear_error(&error);
 
