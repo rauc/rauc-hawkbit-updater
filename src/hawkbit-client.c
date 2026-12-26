@@ -1083,6 +1083,10 @@ static gpointer download_thread(gpointer data)
 
 report_err:
         g_mutex_lock(&active_action->mutex);
+        // process_cancel() closes the action, do not report a failure in addition
+        if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
+                goto cancel;
+
         if (!feedback(artifact->feedback_url, active_action->id, error->message, "failure",
                       "closed", &feedback_error))
                 g_warning("%s", feedback_error->message);
@@ -1409,15 +1413,14 @@ static gboolean process_cancel(JsonNode *req_root, GError **error)
                 g_debug("Received cancelation for unprocessed action %s, acknowledging.",
                         stop_id);
         // fall through
+        case ACTION_STATE_ERROR:
+        // failure feedback might not have reached hawkBit, acknowledge cancelation nonetheless
         case ACTION_STATE_CANCELED:
                 res = feedback(feedback_url, stop_id, "Action canceled.", "success", "closed",
                                error);
                 break;
         case ACTION_STATE_SUCCESS:
                 g_debug("Cancelation impossible, installation succeeded already");
-                break;
-        case ACTION_STATE_ERROR:
-                g_debug("Cancelation impossible, installation failed already");
                 break;
         case ACTION_STATE_INSTALLING:
                 msg = g_strdup("Cancelation impossible, installation started already.");

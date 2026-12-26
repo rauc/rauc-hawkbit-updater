@@ -368,3 +368,14 @@ def download_without_auth_headers_port(tmp_path_factory, rauc_bundle, nginx_prox
     dl_without_auth_config.write_text(dl_without_auth_include_str)
     location_options = {'include': dl_without_auth_config}
     return nginx_proxy(location_options)
+
+@pytest.fixture
+def refuse_feedback_port(nginx_proxy):
+    """
+    Runs an nginx proxy which refuses deployment feedback. Other HTTP requests are forwarded to
+    port 8080 (default port of the docker hawkBit instance). Returns the port the proxy is running
+    on. This port can be set in the rauc-hawkbit-updater config to test lost deployment feedback.
+    """
+    nginx_conf_dir = f'{os.path.dirname(os.path.abspath(__file__))}/nginx'
+    location_options = {'include': f'{nginx_conf_dir}/refuse_feedback.inc'}
+    return nginx_proxy(location_options)

@@ -226,3 +226,34 @@ def test_cancel_during_install(hawkbit, adjust_config, bundle_assigned, rauc_dbu
     cancel_status = hawkbit.get_action_status()
     assert cancel_status[0]['type'] == 'finished'
     assert 'Software bundle installed successfully.' in cancel_status[0]['messages']
+
+@pytest.mark.parametrize('mode', ('download', 'streaming'))
+def test_cancel_after_lost_failure_feedback(hawkbit, adjust_config, bundle_assigned,
+                                            refuse_feedback_port, rauc_dbus_install_failure, mode):
+    """
+    Assign distribution containing bundle to target. Run rauc-hawkbit-updater with a failing
+    installation, configured to communicate via a proxy refusing deployment feedback. hawkBit does
+    not get to know about the failure, so the action stays open. Cancel it and make sure the
+    cancelation is acknowledged.
+    """
+    client_options = {'hawkbit_server': f'{hawkbit.host}:{refuse_feedback_port}'}
+    if mode == 'streaming':
+        client_options['stream_bundle'] = 'true'
+    config = adjust_config({'client': client_options})
+
+    proc = run_pexpect(f'rauc-hawkbit-updater -c "{config}"')
+    proc.expect('Failed to report "Failed to install software bundle." feedback')
+
+    hawkbit.cancel_action()
+
+    # do not wait longer than 30 s (poll interval) + 5 s (processing margin)
+    proc.expect(f'Received cancelation for action {hawkbit.id["action"]}', timeout=35)
+    proc.expect('Action canceled.', timeout=5)
+    # wait for feedback to arrive at hawkbit server
+    proc.expect(TIMEOUT, timeout=2)
+    proc.terminate(force=True)
+    proc.expect(EOF)
+
+    cancel = hawkbit.get_action()
+    assert cancel['type'] == 'cancel'
+    assert cancel['status'] == 'canceled'
