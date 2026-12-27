@@ -350,6 +350,27 @@ static void set_default_curl_opts(CURL *curl)
 }
 
 /**
+ * @brief Curl progress callback aborting the download if a cancelation of the active action was
+ *        requested.
+ *
+ * @see   https://curl.se/libcurl/c/CURLOPT_XFERINFOFUNCTION.html
+ */
+static int download_progress_cb(void *data, curl_off_t dltotal, curl_off_t dlnow,
+                                curl_off_t ultotal, curl_off_t ulnow)
+{
+        gboolean cancel;
+
+        // do not stall the transfer while the main loop holds the mutex, check again on next call
+        if (!g_mutex_trylock(&active_action->mutex))
+                return 0;
+
+        cancel = active_action->state == ACTION_STATE_CANCEL_REQUESTED;
+        g_mutex_unlock(&active_action->mutex);
+
+        return cancel ? 1 : 0;
+}
+
+/**
  * @brief Download download_url to file.
  *
  * @param[in]  download_url URL to download from
@@ -398,6 +419,10 @@ static gboolean get_binary(const gchar *download_url, const gchar *file, curl_of
         curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 8L);
         curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);
         curl_easy_setopt(curl, CURLOPT_WRITEDATA, fp);
+
+        // allow aborting a running transfer on cancelation
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, download_progress_cb);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
 
         // abort if slower than configured download rate during configured time span
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, hawkbit_config->low_speed_time);
@@ -971,6 +996,12 @@ static gpointer download_thread(gpointer data)
                                resume_from, &sha1sum, &speed, &error))
                         break;
 
+                // a requested cancelation is not a download error
+                g_mutex_lock(&active_action->mutex);
+                if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
+                        goto cancel;
+                g_mutex_unlock(&active_action->mutex);
+
                 for (const gint *code = &resumable_codes[0]; *code; code++)
                         resumable |= g_error_matches(error, RHU_HAWKBIT_CLIENT_CURL_ERROR, *code);
 
@@ -979,11 +1010,6 @@ static gpointer download_thread(gpointer data)
                         goto report_err;
                 }
                 g_debug("%s, resuming download..", curl_easy_strerror(error->code));
-
-                g_mutex_lock(&active_action->mutex);
-                if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
-                        goto cancel;
-                g_mutex_unlock(&active_action->mutex);
 
                 g_clear_error(&error);
 
@@ -1010,6 +1036,10 @@ static gpointer download_thread(gpointer data)
         }
 
         g_mutex_lock(&active_action->mutex);
+        // cancelation might have been requested during download or checksum calculation
+        if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
+                goto cancel;
+
         // skip installation if hawkBit asked us to do so
         if (!artifact->do_install &&
             (!artifact->maintenance_window || g_strcmp0(artifact->maintenance_window, "available") == 0)) {
@@ -1053,6 +1083,10 @@ static gpointer download_thread(gpointer data)
 
 report_err:
         g_mutex_lock(&active_action->mutex);
+        // process_cancel() closes the action, do not report a failure in addition
+        if (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
+                goto cancel;
+
         if (!feedback(artifact->feedback_url, active_action->id, error->message, "failure",
                       "closed", &feedback_error))
                 g_warning("%s", feedback_error->message);
@@ -1325,7 +1359,7 @@ error:
  */
 static gboolean process_cancel(JsonNode *req_root, GError **error)
 {
-        gboolean res = TRUE;
+        gboolean res = TRUE, other_action;
         g_autofree gchar *cancel_url = NULL, *feedback_url = NULL, *stop_id = NULL, *msg = NULL;
         g_autoptr(JsonParser) json_response_parser = NULL;
         JsonNode *resp_root = NULL;
@@ -1367,25 +1401,26 @@ static gboolean process_cancel(JsonNode *req_root, GError **error)
                 while (active_action->state == ACTION_STATE_CANCEL_REQUESTED)
                         g_cond_wait(&active_action->cond, &active_action->mutex);
         }
-        if (g_strcmp0(stop_id, active_action->id))
+        // canceling another action must not affect a running download or installation
+        other_action = g_strcmp0(stop_id, active_action->id) != 0;
+        if (other_action && active_action->state < ACTION_STATE_PROCESSING)
                 active_action->state = ACTION_STATE_NONE;
 
         // send feedback
-        switch (active_action->state) {
+        switch (other_action ? ACTION_STATE_NONE : active_action->state) {
         case ACTION_STATE_NONE:
                 // action unknown, acknowledge cancelation nonetheless
                 g_debug("Received cancelation for unprocessed action %s, acknowledging.",
                         stop_id);
         // fall through
+        case ACTION_STATE_ERROR:
+        // failure feedback might not have reached hawkBit, acknowledge cancelation nonetheless
         case ACTION_STATE_CANCELED:
                 res = feedback(feedback_url, stop_id, "Action canceled.", "success", "closed",
                                error);
                 break;
         case ACTION_STATE_SUCCESS:
                 g_debug("Cancelation impossible, installation succeeded already");
-                break;
-        case ACTION_STATE_ERROR:
-                g_debug("Cancelation impossible, installation failed already");
                 break;
         case ACTION_STATE_INSTALLING:
                 msg = g_strdup("Cancelation impossible, installation started already.");
